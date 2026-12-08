@@ -1,0 +1,45 @@
+ip: kmac
+contract: { aw: 8, dw: 32 }
+base: 0x10024000
+size: 0x100
+regs:
+  - name: cfg
+    offset: 0x00
+    desc: Mode config ([0] keyed_en, [1] irq_en)
+    fields: [{ name: val, width: 32, sw: rw, hw: r, reset: 0 }]
+  - name: key_idx
+    offset: 0x04
+    desc: Key or digest word selector (0..7)
+    fields: [{ name: val, width: 32, sw: rw, hw: r, reset: 0 }]
+  - name: key_val
+    offset: 0x08
+    desc: Write 32-bit key word at key_idx
+    fields: [{ name: val, width: 32, sw: w, hw: na, swmod: true, wrdata: true, reset: 0 }]
+  - name: msg_in
+    offset: 0x0C
+    desc: Absorb 32-bit message word (LSB)
+    fields: [{ name: val, width: 32, sw: w, hw: na, swmod: true, wrdata: true, reset: 0 }]
+  - name: cmd
+    offset: 0x10
+    desc: Command (1 start, 2 absorb_finish, 3 zeroize)
+    fields: [{ name: val, width: 32, sw: w, hw: na, swmod: true, wrdata: true, reset: 0 }]
+  - name: digest_out
+    offset: 0x14
+    desc: Read 32-bit digest word at key_idx
+    fields: [{ name: val, width: 32, sw: r, hw: w, volatile: true }]
+  - name: sts
+    offset: 0x18
+    desc: Status ([0] busy, [1] done, [2] zeroized)
+    fields: [{ name: val, width: 32, sw: r, hw: w, volatile: true }]
+  - name: arch_id
+    offset: 0xF4
+    desc: Architecture identifier
+    fields: [{ name: val, width: 32, sw: r, hw: w, volatile: true }]
+  - name: cap
+    offset: 0xF8
+    desc: Hardware capability mask
+    fields: [{ name: val, width: 32, sw: r, hw: w, volatile: true }]
+  - name: version
+    offset: 0xFC
+    desc: IP version identifier
+    fields: [{ name: val, width: 32, sw: r, hw: w, volatile: true }]

@@ -1,0 +1,61 @@
+name: kmac
+version: 0.1.0
+spec: '0.3'
+kind: ip
+lang: bsv
+identity:
+  slug: kmac-xirang-bsv
+  display_name: Keccak-p[1600] SHA3 and KMAC Engine
+  summary: 24-round Keccak-p[1600] permutation engine supporting SHA3-256, SHAKE128, keyed KMAC, and single-cycle zeroize.
+  category: security
+  subcategories:
+  - keccak
+  - sha3
+  ip_family: kmac
+  integration_profile:
+  - apb4-slave
+  maturity: simulated
+contract:
+  version: 1
+  ctrl:
+    shape: flat
+    aw: 8
+    dw: 32
+  irq:
+  - name: irq
+    kind: level
+params:
+  rateWords:
+    type: int
+    default: 8
+    range: [4, 16]
+features:
+  keyed:
+    type: bool
+    default: true
+    desc: Enable hardware secret key mixing for KMAC
+test:
+  unused:
+  - key_val_wr
+  - key_val_wr_val
+  - msg_in_wr
+  - msg_in_wr_val
+  - cmd_wr
+  - cmd_wr_val
+  extra:
+  - rateWords: 4
+    keyed: false
+  - rateWords: 16
+    keyed: true
+emit:
+- kind: bsv
+  package: Kmac
+  module: mkKmac
+  config_type: KmacCfg
+  interface: KmacIfc
+  ctrl: regs
+- kind: verilog-flat
+  bus: apb4
+deps:
+  hwcore: ^0.1
+  amba: ^0.1
