@@ -5,8 +5,8 @@
   "design_name": "kmac",
   "description": "",
   "root_path": "/tmp/syn",
-  "created_at": "2026-12-08T17:40:32.530206+00:00",
-  "updated_at": "2026-12-08T17:40:32.530206+00:00",
+  "created_at": "2026-12-09T04:17:40.668702+00:00",
+  "updated_at": "2026-12-09T04:17:40.668702+00:00",
   "base_design": {
     "pdk": "ics55",
     "pdk_root": "/home/runner/.local/share/ecc/pdks/icsprout55/v1.10.102",
@@ -44,8 +44,8 @@
       "start_step": "Synth",
       "end_step": "Synth",
       "status": "success",
-      "created_at": "2026-12-08T17:40:32.530206+00:00",
-      "updated_at": "2026-12-08T17:41:33.341380+00:00",
+      "created_at": "2026-12-09T04:17:40.668702+00:00",
+      "updated_at": "2026-12-09T04:18:23.801057+00:00",
       "parameter_patch": {},
       "metrics_summary": {},
       "step_metrics": {}
