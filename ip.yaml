@@ -2,7 +2,7 @@ name: kmac
 version: 0.1.0
 spec: '0.3'
 kind: ip
-lang: bsv
+lang: bh
 identity:
   slug: kmac-xirang-bsv
   display_name: Keccak-p[1600] SHA3 and KMAC Engine

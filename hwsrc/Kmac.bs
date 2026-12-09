@@ -1,0 +1,190 @@
+package Kmac(
+  KmacCfg(..),
+  KmacIfc(..),
+  mkKmac
+) where
+
+import qualified Vector
+import qualified List
+import ConfigReg
+import RegIf
+import KmacRegs
+
+struct KmacCfg =
+  keyed :: Bool
+
+interface (KmacIfc :: # -> # -> # -> *) aw dw rateWords =
+  regs :: RegIf aw dw
+  irq  :: Bool {-# always_ready #-}
+
+rotl64 :: Bit 64 -> Integer -> Bit 64
+rotl64 x r = if r == 0 then x else (x << r) | (x >> (64 - r))
+
+keccakRc :: Bit 5 -> Bit 64
+keccakRc rnd = case rnd of
+  0  -> 0x0000000000000001; 1  -> 0x0000000000008082; 2  -> 0x800000000000808A; 3  -> 0x8000000080008000
+  4  -> 0x000000000000808B; 5  -> 0x0000000080000001; 6  -> 0x8000000080008081; 7  -> 0x8000000000008009
+  8  -> 0x000000000000008A; 9  -> 0x0000000000000088; 10 -> 0x0000000080008009; 11 -> 0x000000008000000A
+  12 -> 0x000000008000808B; 13 -> 0x800000000000008B; 14 -> 0x8000000000008089; 15 -> 0x8000000000008003
+  16 -> 0x8000000000008002; 17 -> 0x8000000000000080; 18 -> 0x000000000000800A; 19 -> 0x800000008000000A
+  20 -> 0x8000000080008081; 21 -> 0x8000000000008080; 22 -> 0x0000000080000001; _  -> 0x8000000080008008
+
+rhoOff :: Integer -> Integer -> Integer
+rhoOff x y = case x + 5 * y of
+  0  -> 0;  1  -> 1;  2  -> 62; 3  -> 28; 4  -> 27
+  5  -> 36; 6  -> 44; 7  -> 6;  8  -> 55; 9  -> 20
+  10 -> 3;  11 -> 10; 12 -> 43; 13 -> 25; 14 -> 39
+  15 -> 41; 16 -> 45; 17 -> 15; 18 -> 21; 19 -> 8
+  20 -> 18; 21 -> 2;  22 -> 61; 23 -> 56; _  -> 14
+
+theta :: Vector.Vector 25 (Bit 64) -> Vector.Vector 25 (Bit 64)
+theta a =
+  let c :: Vector.Vector 5 (Bit 64) =
+        Vector.genWith (\ x -> (Vector.!!) a x ^ (Vector.!!) a (x + 5) ^ (Vector.!!) a (x + 10) ^ (Vector.!!) a (x + 15) ^ (Vector.!!) a (x + 20))
+      d :: Vector.Vector 5 (Bit 64) =
+        Vector.genWith (\ x -> (Vector.!!) c ((x + 4) `mod` 5) ^ rotl64 ((Vector.!!) c ((x + 1) `mod` 5)) 1)
+  in Vector.genWith (\ idx -> (Vector.!!) a idx ^ (Vector.!!) d (idx `mod` 5))
+
+rhoPi :: Vector.Vector 25 (Bit 64) -> Vector.Vector 25 (Bit 64)
+rhoPi a =
+  Vector.genWith (\ dst ->
+    let nx :: Integer = dst `mod` 5
+        ny :: Integer = dst `div` 5
+        x  :: Integer = (3 * ny + nx) `mod` 5
+        y  :: Integer = nx
+    in rotl64 ((Vector.!!) a (x + 5 * y)) (rhoOff x y))
+
+chi :: Vector.Vector 25 (Bit 64) -> Vector.Vector 25 (Bit 64)
+chi b =
+  Vector.genWith (\ idx ->
+    let x :: Integer = idx `mod` 5
+        y :: Integer = idx `div` 5
+    in (Vector.!!) b idx ^ (invert ((Vector.!!) b (((x + 1) `mod` 5) + 5 * y)) & (Vector.!!) b (((x + 2) `mod` 5) + 5 * y)))
+
+iota :: Bit 5 -> Vector.Vector 25 (Bit 64) -> Vector.Vector 25 (Bit 64)
+iota rnd b =
+  Vector.genWith (\ idx -> if idx == 0 then ((Vector.!!) b 0) ^ keccakRc rnd else (Vector.!!) b idx)
+
+keccakRound :: Vector.Vector 25 (Bit 64) -> Bit 5 -> Vector.Vector 25 (Bit 64)
+keccakRound st rnd = iota rnd (chi (rhoPi (theta st)))
+
+mkCRegPair :: (IsModule m c, Bits a sa) => a -> m (Reg a, Reg a)
+mkCRegPair v = do
+  arr :: Array (Reg a) <- mkCReg 2 v
+  return (primSelectFn noPosition arr 0, primSelectFn noPosition arr 1)
+
+mkKmac :: (IsModule m c, Mul (TDiv dw 8) 8 dw, Add _a 8 aw, Add _w0 32 dw) =>
+          KmacCfg -> m (KmacIfc aw dw rateWords)
+mkKmac cfg =
+  module
+    r :: KmacRegsIfc aw dw <- liftModule mkKmacRegs
+
+    let nRate :: Integer = valueOf rateWords
+        rw16 :: Bit 16 = fromInteger nRate
+
+    st     :: Vector.Vector 25 (Reg (Bit 64)) <- Vector.replicateM (mkConfigReg 0)
+    keyMem :: Vector.Vector 8  (Reg (Bit 32)) <- Vector.replicateM (mkConfigReg 0)
+    bytePosR :: Reg (Bit 6) <- mkConfigReg 0
+    rndR     :: Reg (Bit 5) <- mkConfigReg 0
+    busyR    :: Reg Bool    <- mkConfigReg False
+    doneR    :: Reg Bool    <- mkConfigReg False
+    zeroR    :: Reg Bool    <- mkConfigReg False
+
+    (msgP0, msgP1) <- mkCRegPair False
+    (msgV0, msgV1) <- mkCRegPair (0 :: Bit 32)
+    (cmdP0, cmdP1) <- mkCRegPair False
+    (cmdV0, cmdV1) <- mkCRegPair (0 :: Bit 8)
+
+    let l0 :: Bit 64 = readReg ((Vector.!!) st 0)
+        l1 :: Bit 64 = readReg ((Vector.!!) st 1)
+        l2 :: Bit 64 = readReg ((Vector.!!) st 2)
+        l3 :: Bit 64 = readReg ((Vector.!!) st 3)
+        dOut :: Bit 32 = case r.key_idx[2:0] of
+          0 -> l0[31:0]; 1 -> l0[63:32]; 2 -> l1[31:0]; 3 -> l1[63:32]
+          4 -> l2[31:0]; 5 -> l2[63:32]; 6 -> l3[31:0]; _ -> l3[63:32]
+        rf :: RegIf aw dw =
+          interface RegIf
+            access req = do
+              let a :: Bit 8 = truncate req.addr
+              if req.write then action
+                let v :: Bit 32 = truncate req.wdata
+                if a == 0x08 then
+                  List.joinActions (List.map (\ i ->
+                    if r.key_idx[2:0] == fromInteger i then ((Vector.!!) keyMem i) := v else noAction)
+                    (List.upto 0 7))
+                else if a == 0x0C then action
+                  msgP1 := True
+                  msgV1 := v
+                else if a == 0x10 && v /= 0 then action
+                  cmdP1 := True
+                  cmdV1 := v[7:0]
+                else noAction
+              else noAction
+              r.regs.access req
+
+    rules
+      {-# ASSERT fire when enabled #-}
+      {-# ASSERT no implicit conditions #-}
+      "drive_regs": when True ==> action
+        r.arch_id_in 0x06000064
+        r.cap_in ((0 :: Bit 15) ++ pack cfg.keyed ++ rw16)
+        r.version_in 0x00010000
+        r.digest_out_in dOut
+        r.sts_in ((0 :: Bit 29) ++ pack zeroR ++ pack doneR ++ pack busyR)
+
+      "step_keccak": when True ==> action
+        if busyR then action
+          let cur :: Vector.Vector 25 (Bit 64) = Vector.map readReg st
+              nx  :: Vector.Vector 25 (Bit 64) = keccakRound cur rndR
+          List.joinActions (List.map (\ i -> ((Vector.!!) st i) := (Vector.!!) nx i) (List.upto 0 24))
+          if rndR == 23 then action
+            busyR := False
+            doneR := True
+          else
+            rndR := rndR + 1
+        else if cmdP0 then action
+          cmdP0 := False
+          let c :: Bit 8 = cmdV0
+          if c == 0x1 then action
+            let useK :: Bool = cfg.keyed && r.cfg[0:0] == 1
+                k0 :: Bit 64 = if useK then readReg ((Vector.!!) keyMem 1) ++ readReg ((Vector.!!) keyMem 0) else 0
+                k1 :: Bit 64 = if useK then readReg ((Vector.!!) keyMem 3) ++ readReg ((Vector.!!) keyMem 2) else 0
+            ((Vector.!!) st 0) := k0
+            ((Vector.!!) st 1) := k1
+            List.joinActions (List.map (\ i -> ((Vector.!!) st i) := 0) (List.upto 2 24))
+            bytePosR := 0
+            doneR    := False
+            zeroR    := False
+          else if c == 0x2 then action
+            let shAmt :: Bit 6 = bytePosR[2:0] ++ (0 :: Bit 3)
+                pmask :: Bit 64 = (0x06 :: Bit 64) << shAmt
+                lIdx  :: Bit 5  = zeroExtend bytePosR[5:3]
+            List.joinActions (List.map (\ i ->
+              let v0 :: Bit 64 = readReg ((Vector.!!) st i)
+                  v1 :: Bit 64 = if lIdx == fromInteger i then v0 ^ pmask else v0
+                  v2 :: Bit 64 = if i == 16 then v1 ^ 0x8000000000000000 else v1
+              in ((Vector.!!) st i) := v2) (List.upto 0 16))
+            rndR  := 0
+            busyR := True
+            doneR := False
+          else if c == 0x3 then action
+            List.joinActions (List.map (\ i -> ((Vector.!!) st i) := 0) (List.upto 0 24))
+            List.joinActions (List.map (\ i -> ((Vector.!!) keyMem i) := 0) (List.upto 0 7))
+            bytePosR := 0
+            doneR    := False
+            zeroR    := True
+          else noAction
+        else if msgP0 then action
+          msgP0 := False
+          let lIdx :: Bit 5  = zeroExtend bytePosR[5:3]
+              mv   :: Bit 32 = msgV0
+              w64  :: Bit 64 = if bytePosR[2:2] == 0 then zeroExtend mv else mv ++ (0 :: Bit 32)
+          List.joinActions (List.map (\ i ->
+            if lIdx == fromInteger i then ((Vector.!!) st i) := readReg ((Vector.!!) st i) ^ w64 else noAction)
+            (List.upto 0 16))
+          bytePosR := bytePosR + 4
+        else noAction
+
+    interface
+      regs = rf
+      irq  = doneR && r.cfg[1:1] == 1
